@@ -3,6 +3,8 @@
 #include <Render/UI/UI.h>
 #include <Render/Renderer.h>
 #include <imgui.h>
+#include <Core/App.h>
+#include <fstream>
 
 #include <cassert>
 #include <cmath>
@@ -14,7 +16,7 @@ int atlasUploads = 0;
 
 class TestTexture final : public anv::Texture {
 public:
-    TestTexture() : Texture(std::string("Test texture")) {}
+    TestTexture() : Texture(std::string("Test texture")) { m_Uuid.uuid = "test-texture-id"; }
     bool IsGPUReady() const override { return true; }
     void* GetNativeHandle() const override { return nullptr; }
     void* GetImGuiTextureID() override { return nullptr; }
@@ -22,6 +24,10 @@ public:
 }
 
 namespace anv {
+// The serializer uses real File I/O, but project-relative paths are not used here.
+App* App::GetInstance() { return nullptr; }
+FileSystem& App::GetFS() { throw std::logic_error("No app in UI test"); }
+std::filesystem::path FileSystem::ResolveKey(const std::string&) { throw std::logic_error("No project in UI test"); }
 // GPU/asset operations are isolated; layout, glyph packing and UI code are real.
 Asset::Asset(const std::string& name) : m_Name(name) {}
 Texture::Texture(const std::string& name) : Asset(name) {}
@@ -36,8 +42,9 @@ Ref<Texture> Texture::CreateRGBA(const unsigned char* pixels, int width, int hei
 void Renderer2D::DrawUIRect(const UIRectSubmission& rect) { submissions.push_back(rect); }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    assert(argc == 2);
     using namespace slate;
     anv::UIEngine ui;
     assert(ImGui::GetCurrentContext() == nullptr);
@@ -94,4 +101,74 @@ int main()
     ui.Render(800, 600);
     assert(submissions.size() == 4);
     submissions.clear();
+
+    // Real TOML round-trip, including hierarchy, sibling order, properties,
+    // image asset IDs, deleted elements and legacy scenes with no UI table.
+    const std::string path = argv[1];
+    { std::ofstream file(path); file << "[Scene]\nName = 'Test'\n"; }
+    anv::UIEngine original;
+    auto parent = original.CreateElement(ElementType::Panel);
+    auto first = original.CreateElement(ElementType::Text, parent);
+    auto second = original.CreateElement(ElementType::Image, parent);
+    auto sibling = original.CreateElement(ElementType::Container);
+    auto resolvedImage = original.CreateElement(ElementType::Image, sibling);
+    assert(original.SetImage(resolvedImage, texture));
+    original.GetElement(first)->text = "Round trip";
+    original.GetElement(first)->font_size = 36.f;
+    original.GetElement(first)->style.visible = false;
+    original.GetElement(parent)->transform = {Anchor::BOTTOM_RIGHT, {-10, -20}, {100, 50}, {1, 1}};
+    original.GetElement(parent)->style.color = {0.2f, 0.4f, 0.6f, 0.8f};
+    assert(original.SetImageAsset(second, {"missing-texture-id"}));
+    auto save = [&] {
+        anv::Serializer ser(path, anv::Serializer::Mode::SER_MODE_TOML, anv::Serializer::Direction::Write);
+        original.Serialize(ser);
+        ser.Close();
+    };
+    anv::UIEngine restored;
+    auto load = [&] {
+        anv::Serializer ser(path, anv::Serializer::Mode::SER_MODE_TOML, anv::Serializer::Direction::Read);
+        restored.Deserialize(ser, [&](const anv::uuid::AssetUUID& id) -> anv::Ref<anv::Texture> {
+            if (id == texture->GetAssetID()) return texture;
+            return nullptr;
+        });
+    };
+    save(); load();
+    auto rootChildren = [&](const anv::UIEngine& engine, ElementHandle handle) {
+        std::vector<ElementHandle> out;
+        TraverseChildren(handle, engine.GetContext(), [&](auto h) { out.push_back(h); });
+        return out;
+    };
+    auto roots = rootChildren(restored, restored.GetRoot());
+    assert(roots.size() == 2 && restored.GetElement(roots[1])->type == ElementType::Container);
+    auto children = rootChildren(restored, roots[0]);
+    assert(children.size() == 2);
+    assert(restored.GetElement(children[0])->text == "Round trip");
+    assert(restored.GetElement(children[0])->font_size == 36.f);
+    assert(!restored.GetElement(children[0])->style.visible);
+    assert(restored.GetElement(roots[0])->transform.anchor == Anchor::BOTTOM_RIGHT);
+    assert(restored.GetElement(roots[0])->transform.offset.y == -20.f);
+    assert(restored.GetElement(roots[0])->style.color.a == 0.8f);
+    assert(restored.GetImageAsset(children[1]).uuid == "missing-texture-id");
+    auto resolvedChildren = rootChildren(restored, roots[1]);
+    assert(resolvedChildren.size() == 1);
+    assert(restored.GetImageAsset(resolvedChildren[0]) == texture->GetAssetID());
+    restored.Render(800, 600);
+    assert(submissions.size() == 2 && submissions.back().TextureAsset.Raw() == texture.Raw());
+    submissions.clear();
+    // Invalid input must not replace the existing tree.
+    { std::ofstream file(path); file << "[UI]\nVersion = 999\nCount = 0\n"; }
+    bool rejected = false;
+    try { load(); } catch (const std::runtime_error&) { rejected = true; }
+    assert(rejected && restored.GetElement(roots[0]));
+
+    assert(original.DestroyElement(first));
+    assert(original.DestroyElement(sibling));
+    save(); load();
+    assert(!restored.GetElement(children[0]));
+    roots = rootChildren(restored, restored.GetRoot());
+    assert(roots.size() == 1 && rootChildren(restored, roots[0]).size() == 1);
+    // Legacy scene: no UI section. Existing content must be cleared.
+    { std::ofstream file(path); file << "[Scene]\nName = 'Legacy'\n"; }
+    load();
+    assert(rootChildren(restored, restored.GetRoot()).empty());
 }

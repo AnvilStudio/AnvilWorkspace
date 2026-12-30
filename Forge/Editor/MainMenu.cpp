@@ -62,6 +62,7 @@ void MainMenu::Draw()
             ImGui::MenuItem("Scene Viewport", nullptr, &windows.showViewport);
             ImGui::MenuItem("Game Viewport", nullptr, &windows.showGameViewport);
             ImGui::MenuItem("Scene Hierarchy", nullptr, &windows.showHierarchy);
+            ImGui::MenuItem("Scene UI", nullptr, &windows.showSceneUI);
             ImGui::MenuItem("Inspector", nullptr, &windows.showInspector);
             ImGui::EndMenu();
         }

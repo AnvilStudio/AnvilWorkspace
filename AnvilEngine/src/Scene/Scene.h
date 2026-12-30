@@ -2,6 +2,7 @@
 
 #include "../vendor/entt/single_include/entt/entt.hpp"
 #include "../Render/Camera.h"
+#include "../Render/UI/UI.h"
 #include "SceneData.h"
 #include "Animation2D.h"
 #include "Components/Transform2d.h"
@@ -35,6 +36,8 @@ namespace anv
         entt::entity GetActiveCameraEntity() const;
         void SetActiveCamera(entt::entity entity);
         void EnsureCameraEditorSprite(entt::entity entity);
+        UIEngine& GetUI() { return m_UI; }
+        const UIEngine& GetUI() const { return m_UI; }
         entt::registry& Registry() { return m_Registry; }
         const entt::registry& Registry() const { return m_Registry; }
 
@@ -116,9 +119,10 @@ namespace anv
         SceneContext m_Context{};
         uuid::AssetUUID m_UUID;
         entt::registry m_Registry;
+        UIEngine m_UI;
         std::string m_Path;
         std::unordered_map<std::string, SpriteAnimationClip> m_AnimationClips;
-        _unique<PhysicsSystem2D> m_PhysicsSystem2D = nullptr;
+        _unique<PhysicsSystem2D> m_PhysicsSystem2D;
 
         // Rebuilt at explicit frame boundaries, not across arbitrary mutations.
         // Saves stable UUID relationships while resolving runtime handles once.

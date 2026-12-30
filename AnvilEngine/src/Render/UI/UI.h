@@ -3,6 +3,7 @@
 #include "../../Asset/AssetTypes/Texture.h"
 
 #include <array>
+#include <functional>
 #include <unordered_map>
 
 namespace anv {
@@ -25,12 +26,20 @@ public:
 
     // Textures belong to Anvil, never to the renderer-independent SlateUI.
     bool SetImage(slate::ElementHandle handle, Ref<Texture> texture);
+    bool SetImageAsset(slate::ElementHandle handle, uuid::AssetUUID asset, Ref<Texture> texture = nullptr);
+    uuid::AssetUUID GetImageAsset(slate::ElementHandle handle) const;
+    using ImageResolver = std::function<Ref<Texture>(const uuid::AssetUUID&)>;
+    void Serialize(Serializer& ser) const;
+    void Deserialize(Serializer& ser, const ImageResolver& resolveImage = {});
+    void Clear();
+    void ReleaseRenderResources();
     void Render(float width, float height);
 
 private:
     struct ImageBinding {
         slate::ElementHandle handle;
         Ref<Texture> texture;
+        uuid::AssetUUID asset;
     };
     struct Glyph {
         float advance = 0.f;

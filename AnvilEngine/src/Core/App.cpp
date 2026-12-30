@@ -148,8 +148,8 @@ namespace anv
 		}
 
 		// Everything should be deleted before the app itself gets deleted
-		Renderer2D::Shutdown();
 		m_ScnMngr->Shutdown();
+		Renderer2D::Shutdown();
 	}
 
 	void App::Run()

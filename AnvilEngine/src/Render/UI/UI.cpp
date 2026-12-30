@@ -60,14 +60,52 @@ const slate::ElementSlot* UIEngine::GetElement(slate::ElementHandle handle) cons
 
 bool UIEngine::SetImage(slate::ElementHandle handle, Ref<Texture> texture)
 {
+    auto asset = texture ? texture->GetAssetID() : uuid::AssetUUID{};
+    return SetImageAsset(handle, std::move(asset), std::move(texture));
+}
+
+bool UIEngine::SetImageAsset(slate::ElementHandle handle, uuid::AssetUUID asset, Ref<Texture> texture)
+{
     const auto* slot = GetElement(handle);
     if (!slot || slot->type != slate::ElementType::Image)
         return false;
-    if (!texture)
+    if (texture && texture->GetAssetID() != asset)
+        return false;
+    if (!texture && asset.uuid.empty())
         m_Images.erase(handle.index);
     else
-        m_Images.insert_or_assign(handle.index, ImageBinding{handle, std::move(texture)});
+        m_Images.insert_or_assign(handle.index, ImageBinding{handle, std::move(texture), std::move(asset)});
     return true;
+}
+
+uuid::AssetUUID UIEngine::GetImageAsset(slate::ElementHandle handle) const
+{
+    const auto* slot = GetElement(handle);
+    auto it = m_Images.find(handle.index);
+    if (slot && slot->type == slate::ElementType::Image &&
+        it != m_Images.end() && it->second.handle == handle)
+        return it->second.asset;
+    return {};
+}
+
+void UIEngine::Clear()
+{
+    // Destroy directly, then clear bindings once (avoid scanning all images
+    // for every top-level subtree).
+    while (const auto* root = GetElement(m_Root))
+    {
+        auto child = root->relationship.first_child;
+        if (!slate::IsValid(child, m_Context) || !slate::DestroyElement(child, m_Context.pool))
+            break;
+    }
+    m_Images.clear();
+}
+
+void UIEngine::ReleaseRenderResources()
+{
+    m_FontAtlas = nullptr;
+    for (auto& [index, binding] : m_Images)
+        binding.texture = nullptr;
 }
 
 bool UIEngine::EnsureFontAtlas()

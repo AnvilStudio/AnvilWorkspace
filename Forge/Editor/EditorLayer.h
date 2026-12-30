@@ -20,6 +20,7 @@ struct Windows
     bool showViewport = true;
     bool showGameViewport = true;
     bool showHierarchy = true;
+    bool showSceneUI = false;
     bool showInspector = true;
     bool showFiles = true;
     bool showAssetRegistry = false;
@@ -32,7 +33,7 @@ struct Windows
     void ShowAll()
     {
         showViewport = showGameViewport = showHierarchy = showInspector =
-            showFiles = showAssetRegistry = showStats = showCodeEditor = showConsole = showSpritesheetEditor = showSpriteAnimationEditor = true;
+            showSceneUI = showFiles = showAssetRegistry = showStats = showCodeEditor = showConsole = showSpritesheetEditor = showSpriteAnimationEditor = true;
     }
 
     void RestoreDefaults() { *this = Windows{}; }

@@ -30,7 +30,7 @@ namespace anv
 		std::string assetMeta  =  "Assets/com.anvstu.engine/AssetMeta";
 		std::string settings     = "Assets/com.anvstu.engine/Settings";
 
-		WindowCreateInfo WindowCreateInfo;
+		anv::WindowCreateInfo WindowCreateInfo;
 	};
 
 	struct AppStats

@@ -116,6 +116,11 @@ namespace anv
             });
         }
 
+        m_UI.Deserialize(ser, [](const uuid::AssetUUID& id) -> Ref<Texture> {
+            auto* app = App::GetInstance();
+            auto assets = app ? app->GetAssetManager() : nullptr;
+            return assets ? assets->GetAs<Texture>(id) : nullptr;
+        });
         ser.Close();
         m_SnapshotReady = false;
 
@@ -179,6 +184,7 @@ namespace anv
             });
         }
 
+        m_UI.Serialize(ser);
         ser.Close();
     }
 
@@ -301,6 +307,7 @@ namespace anv
             return;
 
         m_HasShutdown = true;
+        m_UI.ReleaseRenderResources();
         StopPhysics();
         PythonScriptEngine::ShutdownScene(*this);
     }

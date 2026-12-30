@@ -35,7 +35,7 @@ namespace anv
                 auto camera = m_Active->GetActiveCamera();
                 if (camera) {
                     const auto extent = App::GetInstance()->GetMainWindow()->GetExtent();
-                    m_UI.Render(float(extent.width), float(extent.height));
+                    m_Active->GetUI().Render(float(extent.width), float(extent.height));
                     Renderer2D::DrawMainScene(camera);
                 }
             }
