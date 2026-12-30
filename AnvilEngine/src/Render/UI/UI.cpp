@@ -2,133 +2,208 @@
 #include <Render/Renderer.h>
 #include <imgui.h>
 
+#include <cmath>
+#include <utility>
+
 namespace anv {
 
 UIEngine::UIEngine()
+    : m_Root(slate::CreateElement(m_Context, slate::ElementType::Container))
 {
-    m_Root = slate::CreateElement(m_Context.pool);
-    m_Panel = slate::CreateElement(m_Context.pool);
-    m_Label = slate::CreateElement(m_Context.pool);
+}
 
-    auto& panel = m_Context.pool.slots[m_Panel.index].transform;
-    panel.anchor = slate::Anchor::TOP_LEFT;
-    panel.offset = {24.f, 24.f};
-    panel.pivot = {0.f, 0.f};
-    panel.size = {300.f, 120.f};
+slate::ElementHandle UIEngine::CreateElement(slate::ElementType type, slate::ElementHandle parent)
+{
+    if (parent == slate::null_handle)
+        parent = m_Root;
+    if (!slate::IsValid(parent, m_Context))
+        return slate::null_handle;
 
-    auto& label = m_Context.pool.slots[m_Label.index];
-    label.transform.anchor = slate::Anchor::TOP_LEFT;
-    label.transform.offset = {12.f, 12.f};
-    label.transform.pivot = {0.f, 0.f};
-    label.transform.size = {276.f, 28.f};
-    label.text = "SlateUI text rendering works!";
-    label.font_size = 18.f;
+    auto handle = slate::CreateElement(m_Context, type);
+    if (!slate::AddChild(parent, handle, m_Context))
+    {
+        slate::DestroyElement(handle, m_Context);
+        return slate::null_handle;
+    }
+    return handle;
+}
 
-    slate::AddChild(m_Root, m_Panel, m_Context.pool);
-    slate::AddChild(m_Panel, m_Label, m_Context.pool);
+bool UIEngine::DestroyElement(slate::ElementHandle handle)
+{
+    if (handle == m_Root || !slate::DestroyElement(handle, m_Context))
+        return false;
+
+    // Destruction also recycles descendants. Release all their texture refs.
+    std::erase_if(m_Images, [&](const auto& entry) {
+        return !slate::IsValid(entry.second.handle, m_Context);
+    });
+    return true;
+}
+
+bool UIEngine::Reparent(slate::ElementHandle handle, slate::ElementHandle parent)
+{
+    if (handle == m_Root)
+        return false;
+    return slate::Reparent(parent == slate::null_handle ? m_Root : parent,
+                           handle, m_Context);
+}
+
+slate::ElementSlot* UIEngine::GetElement(slate::ElementHandle handle)
+{
+    return slate::GetElement(handle, m_Context);
+}
+
+const slate::ElementSlot* UIEngine::GetElement(slate::ElementHandle handle) const
+{
+    return slate::GetElement(handle, m_Context);
+}
+
+bool UIEngine::SetImage(slate::ElementHandle handle, Ref<Texture> texture)
+{
+    const auto* slot = GetElement(handle);
+    if (!slot || slot->type != slate::ElementType::Image)
+        return false;
+    if (!texture)
+        m_Images.erase(handle.index);
+    else
+        m_Images.insert_or_assign(handle.index, ImageBinding{handle, std::move(texture)});
+    return true;
+}
+
+bool UIEngine::EnsureFontAtlas()
+{
+    if (m_FontAtlas)
+        return m_FontAtlas->IsGPUReady();
+
+    // Own a separate atlas, rather than aliasing Forge's mutable ImGui atlas.
+    // Rasterize the entire printable ASCII range once at a reference size.
+    // Copy glyph metrics only after packing, so every UV refers to this texture.
+    constexpr float referenceSize = 32.f;
+    static const ImWchar ranges[] = {32, 126, 0};
+    ImFontAtlas atlas;
+    atlas.Flags = ImFontAtlasFlags_NoMouseCursors | ImFontAtlasFlags_NoBakedLines;
+    ImFontConfig config;
+    config.SizePixels = referenceSize;
+    config.GlyphRanges = ranges;
+    ImFont* font = atlas.AddFontDefault(&config);
+    if (!font)
+        return false;
+
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
+    auto* baked = font->GetFontBaked(referenceSize);
+    if (!baked)
+        return false;
+    for (unsigned int c = 32; c <= 126; ++c)
+        baked->FindGlyph(static_cast<ImWchar>(c));
+
+    // Dynamic ImGui builds may pack new glyphs on demand.
+    atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
+    baked = font->GetFontBaked(referenceSize);
+    if (!baked || !pixels || width <= 0 || height <= 0)
+        return false;
+
+    for (unsigned int c = 32; c <= 126; ++c)
+    {
+        const auto* glyph = baked->FindGlyph(static_cast<ImWchar>(c));
+        if (!glyph)
+            return false;
+        m_Glyphs[c - 32] = {glyph->AdvanceX, glyph->X0, glyph->Y0,
+                           glyph->X1, glyph->Y1, glyph->U0, glyph->V0,
+                           glyph->U1, glyph->V1, glyph->Visible != 0};
+    }
+    m_BakedFontSize = baked->Size;
+    m_FontAtlas = Texture::CreateRGBA(pixels, width, height, "SlateUI ASCII Atlas");
+    return m_FontAtlas && m_FontAtlas->IsGPUReady();
+}
+
+void UIEngine::DrawText(const slate::ElementSlot& slot)
+{
+    if (slot.text.empty() || !std::isfinite(slot.font_size) ||
+        slot.font_size <= 0.f || !EnsureFontAtlas())
+        return;
+
+    const float scale = slot.font_size / m_BakedFontSize;
+    const auto& rect = slot.resolved;
+    const auto& color = slot.style.color;
+    float penX = rect.position.x;
+    float penY = rect.position.y;
+
+    for (unsigned char c : slot.text)
+    {
+        if (c == '\r')
+            continue;
+        if (c == '\n')
+        {
+            penX = rect.position.x;
+            penY += slot.font_size;
+            continue;
+        }
+        if (c < 32 || c > 126)
+            c = '?'; // ASCII only; UTF-8 decoding is a later milestone.
+        const auto& glyph = m_Glyphs[c - 32];
+        if (glyph.visible)
+        {
+            Renderer2D::DrawUIRect({
+                {penX + glyph.x0 * scale, penY + glyph.y0 * scale},
+                {(glyph.x1 - glyph.x0) * scale, (glyph.y1 - glyph.y0) * scale},
+                {color.r, color.g, color.b, color.a},
+                m_FontAtlas,
+                // The sprite quad uses upward local Y; keep glyph V flipped.
+                {glyph.u0, glyph.v1},
+                {glyph.u1, glyph.v0}
+            });
+        }
+        penX += glyph.advance * scale;
+    }
 }
 
 void UIEngine::Render(float width, float height)
 {
-    if (width <= 0.f || height <= 0.f)
+    if (!std::isfinite(width) || !std::isfinite(height) ||
+        width <= 0.f || height <= 0.f || !slate::IsValid(m_Root, m_Context))
         return;
 
-    slate::ResolveTree(m_Root, {{0.f, 0.f}, {width, height}}, m_Context.pool);
+    slate::ResolveTree(m_Root, {{0.f, 0.f}, {width, height}}, m_Context);
 
-    // ImGui 1.92+ stores glyph metrics in ImFontBaked, not ImFont.
-    // Bake the test label's characters before copying the atlas pixels.
-    ImFontBaked* baked = nullptr;
-    if (ImGui::GetCurrentContext())
+    const auto visit = [&](auto&& self, slate::ElementHandle handle) -> void
     {
-        auto* fonts = ImGui::GetIO().Fonts;
-        if (fonts && !fonts->Fonts.empty())
-        {
-            ImFont* font = fonts->Fonts[0];
-            const auto& label = m_Context.pool.slots[m_Label.index];
-            baked = font->GetFontBaked(label.font_size);
-            if (baked)
-            {
-                for (unsigned char c : label.text)
-                    if (c >= 32) baked->FindGlyph(c);
-                if (!m_FontAtlas)
-                {
-                    unsigned char* pixels = nullptr;
-                    int atlasWidth = 0, atlasHeight = 0;
-                    fonts->GetTexDataAsRGBA32(&pixels, &atlasWidth, &atlasHeight);
-                    if (pixels && atlasWidth > 0 && atlasHeight > 0)
-                        m_FontAtlas = Texture::CreateRGBA(pixels, atlasWidth, atlasHeight, "SlateUI Font Atlas");
-                }
-            }
-        }
-    }
-
-    auto drawText = [&](const slate::ElementSlot& slot)
-    {
-        if (!baked || !m_FontAtlas || !m_FontAtlas->IsGPUReady() ||
-            slot.text.empty() || slot.font_size <= 0.f || baked->Size <= 0.f)
+        const auto& slot = m_Context.pool.slots[handle.index];
+        if (!slot.style.visible)
             return;
 
-        const float scale = slot.font_size / baked->Size;
         const auto& rect = slot.resolved;
-        const float originX = rect.position.x;
-        const float originY = rect.position.y;
-        float penX = originX;
-        float baselineY = originY;
-
-        // ASCII first milestone; UTF-8 decoding and shaping come later.
-        for (unsigned char c : slot.text)
+        const auto& color = slot.style.color;
+        const auto drawRect = [&](Ref<Texture> texture = nullptr)
         {
-            if (c == '\n')
-            {
-                penX = originX;
-                baselineY += baked->Size * scale;
-                continue;
-            }
-            const ImFontGlyph* glyph = baked->FindGlyph(c);
-            if (!glyph) continue;
-
-            const float x0 = penX + glyph->X0 * scale;
-            const float y0 = baselineY + glyph->Y0 * scale;
-            const float x1 = penX + glyph->X1 * scale;
-            const float y1 = baselineY + glyph->Y1 * scale;
-
-            if (x1 > x0 && y1 > y0)
-            {
+            if (rect.size.x > 0.f && rect.size.y > 0.f)
                 Renderer2D::DrawUIRect({
-                    {x0, y0},
-                    {x1 - x0, y1 - y0},
-                    {1.f, 1.f, 1.f, 1.f},
-                    m_FontAtlas,
-                    // SlateUI uses top-left screen coordinates, while the
-                    // sprite quad's local Y axis points upward in world space.
-                    // Flip V for glyphs; preserve their normal horizontal UVs.
-                    {glyph->U0, glyph->V1},
-                    {glyph->U1, glyph->V0}
+                    {rect.position.x, rect.position.y}, {rect.size.x, rect.size.y},
+                    {color.r, color.g, color.b, color.a}, std::move(texture)
                 });
-            }
-            penX += glyph->AdvanceX * scale;
-        }
-    };
+        };
 
-    auto visit = [&](auto&& self, slate::ElementHandle parent) -> void
-    {
-        for (auto child = m_Context.pool.slots[parent.index].relationship.first_child;
-             slate::IsValid(child, m_Context.pool);
-             child = m_Context.pool.slots[child.index].relationship.next_sibling)
+        switch (slot.type)
         {
-            const auto& slot = m_Context.pool.slots[child.index];
-            const auto& rect = slot.resolved;
-            if (child == m_Panel)
-            {
-                Renderer2D::DrawUIRect({
-                    {rect.position.x, rect.position.y},
-                    {rect.size.x, rect.size.y},
-                    {0.14f, 0.22f, 0.34f, 0.94f}
-                });
-            }
-            drawText(slot);
-            self(self, child);
+        case slate::ElementType::Container:
+            break;
+        case slate::ElementType::Panel:
+            drawRect();
+            break;
+        case slate::ElementType::Text:
+            DrawText(slot);
+            break;
+        case slate::ElementType::Image:
+            if (const auto it = m_Images.find(handle.index);
+                it != m_Images.end() && it->second.handle == handle &&
+                it->second.texture && it->second.texture->IsGPUReady())
+                drawRect(it->second.texture);
+            break;
         }
+
+        // Parent first, then children in insertion order.
+        slate::TraverseChildren(handle, m_Context, [&](auto child) { self(self, child); });
     };
     visit(visit, m_Root);
 }
