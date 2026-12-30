@@ -23,6 +23,7 @@ project "AnvRuntime"
     includedirs
     {
         "%{ROOTDIR}AnvilEngine/include",
+        "%{ROOTDIR}AnvilEngine/vendor/SlateUI/include",
         "%{ROOTDIR}AnvilEngine/vendor/glm"
     }
 
