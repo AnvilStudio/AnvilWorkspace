@@ -1,5 +1,5 @@
 #pragma once
-#include "../../../vendor/SlateUI/include/SlateUI/slate.h"
+#include "../../../vendor/SlateUI/include/SlateUI/Core/Context.h"
 #include "../../Asset/AssetTypes/Texture.h"
 
 #include <array>
