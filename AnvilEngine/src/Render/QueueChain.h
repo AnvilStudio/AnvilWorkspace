@@ -1,5 +1,6 @@
 #pragma once
 #include <queue>
+#include <vector>
 #include <functional>
 #include <thread>
 #include <atomic>
@@ -29,6 +30,8 @@ namespace anv
         void WriteToBack(Task _task);
         void Swap();
         void WaitForProcessComplete();
+        // Transfer submitted task captures to the owning GPU frame slot.
+        std::vector<Task> TakeSubmittedTasks();
         struct WorkerTimings
         {
             float begin = 0.0f;
@@ -83,6 +86,7 @@ namespace anv
         uint32_t m_ActiveFrameSyncIndex = 0;
 
         SubmitFn m_SubmitFn;
+        std::vector<Task> m_SubmittedTasks;
 
 
         void ProcessFrontQueue();

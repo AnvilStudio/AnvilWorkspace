@@ -127,13 +127,20 @@ namespace anv
 		m_ImageFormat = surfaceFormat.format;
 		m_Extent = extent;
 
-		m_Images.resize(imageCount);
-		_vec<VkImage> imgs(imageCount);
-
-		vkGetSwapchainImagesKHR(
-			m_Context->GetAs<VulkanContext>()->GetDevice(), 
-			m_Swapchain, &imageCount, imgs.data()
-		);
+        // The implementation may allocate more images than requested.
+        // Query the actual count and retry if the enumeration changes.
+        auto device = m_Context->GetAs<VulkanContext>()->GetDevice();
+        _vec<VkImage> imgs;
+        VkResult result;
+        do {
+            ANV_VK_CHECK_RESULT(vkGetSwapchainImagesKHR(device, m_Swapchain, &imageCount, nullptr),
+                                "Failed to query swapchain image count");
+            imgs.resize(imageCount);
+            result = vkGetSwapchainImagesKHR(device, m_Swapchain, &imageCount, imgs.data());
+        } while (result == VK_INCOMPLETE);
+        ANV_VK_CHECK_RESULT(result, "Failed to query swapchain images");
+        imgs.resize(imageCount);
+        m_Images.resize(imageCount);
 
 		for (size_t i = 0; i < m_Images.size(); i++)
 		{
@@ -147,27 +154,13 @@ namespace anv
 		}
 	}
 
-	uint32_t anv::VulkanSwapchain::AcquireNextImage(VkSemaphore _imageAvailable, bool& _swapRecreate, VkFence _fence)
-	{
-		uint32_t imageIndex = 0;
-		auto dev = m_Context->GetAs<VulkanContext>()->GetDevice();
-
-		VkResult r = vkAcquireNextImageKHR(
-			dev,
-			m_Swapchain,
-			UINT64_MAX,
-			_imageAvailable,
-			_fence,
-			&imageIndex
-		);
-
-		if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-			_swapRecreate = true;
-			return 0;
-		}
-
-		return imageIndex;
-	}
+    VkResult VulkanSwapchain::AcquireNextImage(VkSemaphore imageAvailable, uint32_t& imageIndex, VkFence fence)
+    {
+        // SUBOPTIMAL is a successful acquisition: the image and the signaled
+        // semaphore must be consumed by a submit/present before recreation.
+        return vkAcquireNextImageKHR(m_Context->GetAs<VulkanContext>()->GetDevice(),
+                                    m_Swapchain, UINT64_MAX, imageAvailable, fence, &imageIndex);
+    }
 
 	void VulkanSwapchain::Present(VkQueue presentQueue, uint32_t imageIndex, VkSemaphore renderFinished, bool& swap_recreate)
 	{
@@ -182,10 +175,12 @@ namespace anv
 		pi.pImageIndices = &imageIndex;
 
 		VkResult r = vkQueuePresentKHR(presentQueue, &pi);
-		if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-			swap_recreate = true;
-			return;
-		}
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+            swap_recreate = true;
+            return;
+        }
+        if (r != VK_SUCCESS)
+            ANV_LOG_FATAL("Failed to present swapchain image: %d", int(r));
 	}
 
 	void VulkanSwapchain::create_vk_img_views()

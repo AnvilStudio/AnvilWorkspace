@@ -34,7 +34,7 @@ namespace anv
 
 		_vec<Ref<Image2D>> GetImages() { return m_Images; }
 
-		uint32_t AcquireNextImage(VkSemaphore _imageAvailable, bool & _swapRecreate, VkFence _fence = VK_NULL_HANDLE);
+		VkResult AcquireNextImage(VkSemaphore imageAvailable, uint32_t& imageIndex, VkFence fence = VK_NULL_HANDLE);
 		void Present(VkQueue presentQueue, uint32_t imageIndex, VkSemaphore renderFinished, bool& swap_recreate);
 		VkSwapchainKHR GetHandle() const { return m_Swapchain; }
 

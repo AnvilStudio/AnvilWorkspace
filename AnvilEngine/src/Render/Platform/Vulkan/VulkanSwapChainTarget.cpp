@@ -3,16 +3,15 @@
 
 namespace anv
 {
-	uint32_t VulkanSwapchainRenderTarget::AcquireNextImage(
-		VkSemaphore imageAvailable,
-		bool& recreate)
-	{
-		m_ImageIndex = m_Context->GetSwapchain()
-			.As<VulkanSwapchain>()
-			->AcquireNextImage(imageAvailable, recreate, VK_NULL_HANDLE);
-
-		return m_ImageIndex;
-	}
+    VkResult VulkanSwapchainRenderTarget::AcquireNextImage(
+        VkSemaphore imageAvailable, uint32_t& imageIndex)
+    {
+        const auto result = m_Context->GetSwapchain()
+            .As<VulkanSwapchain>()->AcquireNextImage(imageAvailable, imageIndex);
+        if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
+            m_ImageIndex = imageIndex;
+        return result;
+    }
 
 	void VulkanSwapchainRenderTarget::Present(VkQueue presentQueue, VkSemaphore renderFinished, bool& recreate)
 	{

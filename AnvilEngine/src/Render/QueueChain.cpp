@@ -1,6 +1,6 @@
+#include "CommandBuffer.h"
 #include "QueueChain.h"
 #include "../Util/UMacros.h"
-#include "CommandBuffer.h"
 #include <vector>
 #include <chrono>
 
@@ -52,6 +52,8 @@ namespace anv
         std::lock_guard<std::mutex> lock(m_Mutex);
         if (m_Back->empty())
             return;
+        ANV_ASSERT(m_ProcComplete.load(std::memory_order_acquire) && m_SubmittedTasks.empty(),
+                   "Previous submitted tasks must be transferred before queue reuse");
 
         std::swap(m_Front, m_Back);
         m_SpriteTaskTimings = {};
@@ -67,6 +69,14 @@ namespace anv
             return m_ProcComplete.load(std::memory_order_acquire) ||
                    m_StopProc.load(std::memory_order_acquire);
         });
+    }
+
+    std::vector<QueueChain::Task> QueueChain::TakeSubmittedTasks()
+    {
+        std::lock_guard<std::mutex> lock(m_Mutex);
+        std::vector<Task> submitted;
+        submitted.swap(m_SubmittedTasks);
+        return submitted;
     }
 
     QueueChain::WorkerTimings QueueChain::GetWorkerTimings() const
@@ -123,11 +133,8 @@ namespace anv
 
             lock.unlock();
 
-            // Keep executed tasks alive through command-buffer submission. Tasks
-            // capture Ref<> objects such as pipelines, render targets, and
-            // framebuffers. Destroying those captures immediately after command
-            // recording can invalidate raw Vulkan handles before MoltenVK encodes
-            // the command buffer inside vkQueueSubmit().
+            // Keep tasks (and their captured GPU resources) alive until the
+            // renderer can move them into the corresponding fence-owned slot.
             std::vector<Task> retainedTasks;
             WorkerTimings timings{};
             using Clock = std::chrono::steady_clock;
@@ -167,14 +174,14 @@ namespace anv
                 submitFn(cmd);
             timings.submit = std::chrono::duration<float, std::milli>(Clock::now() - submitAt).count();
 
-            // retainedTasks intentionally stays alive until after submitFn()
-            // returns, then releases its captured Ref<> resources here.
-            retainedTasks.clear();
+            // Submission completion is not GPU completion. Transfer task
+            // ownership to the renderer before notifying the main thread.
             timings.total = std::chrono::duration<float, std::milli>(Clock::now() - totalStart).count();
 
             // ---- mark batch complete ----
             {
                 std::lock_guard<std::mutex> qlock(m_Mutex);
+                m_SubmittedTasks.swap(retainedTasks);
                 m_WorkerTimings = timings;
                 m_WorkAvailable.store(false, std::memory_order_release);
                 m_ProcComplete.store(true, std::memory_order_release);
@@ -203,16 +210,22 @@ namespace anv
     }
 
     void QueueChain::ClearBack() {
-        std::lock_guard<std::mutex> lock(m_Mutex);
-        CmdQueue empty;
-        m_Back->swap(empty);
+        CmdQueue discarded;
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Back->swap(discarded);
+        }
     }
 
     void QueueChain::ClearAll() {
-        std::lock_guard<std::mutex> lock(m_Mutex);
-        CmdQueue empty;
-        m_Back->swap(empty);
-        m_Front->swap(empty);
+        // Use two distinct empty queues. Swapping both with the same temporary
+        // moves the old back queue into the front queue instead of clearing it.
+        CmdQueue discardedBack, discardedFront;
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Back->swap(discardedBack);
+            m_Front->swap(discardedFront);
+        }
     }
 
     void QueueChain::Flush() {

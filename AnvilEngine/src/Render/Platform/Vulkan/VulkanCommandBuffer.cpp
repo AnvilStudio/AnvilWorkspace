@@ -52,7 +52,9 @@ namespace anv
 
 		VkQueue graphicsQueue = m_Context->GetAs<VulkanContext>()->GetGraphicsQueue();
 
-		vkQueueSubmit(graphicsQueue, 1, &info, _vkFence);
+        const VkResult result = vkQueueSubmit(graphicsQueue, 1, &info, _vkFence);
+        if (result != VK_SUCCESS)
+            ANV_LOG_FATAL("Failed to submit Vulkan frame: %d", int(result));
 		
 	}
 

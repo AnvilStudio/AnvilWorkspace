@@ -42,47 +42,60 @@ namespace anv
 		m_CurrentTarget = m_SwapchainTarget;
 		build_2D_pipelines();
 		create_frames();
+        create_present_semaphores();
 		m_ImGuiLayer = ImGuiLayer::Create(m_Context, m_SwapchainTarget, m_CreateInfo.imguiIniPath);
 		ANV_ASSERT(m_ImGuiLayer, "Failed to initialize ImGui layer");
 	}
 
 	void VulkanRenderAPI::DrawFrame()
 	{
-		if (m_RecreatingSwapchain.load(std::memory_order_relaxed))
-			return;
+        if (m_RecreatingSwapchain.load(std::memory_order_relaxed))
+            return;
+        const auto framebuffer = m_CreateInfo.pTarget->GetFramebufferExtent();
+        if (framebuffer.width <= 0 || framebuffer.height <= 0 || m_SwapRecreateFlag)
+        {
+            m_SwapRecreateFlag = true;
+            recreate_swap();
+            return;
+        }
 
 		auto vkCtx = m_Context->GetAs<VulkanContext>();
 		auto &fr = m_Frames[m_FrameIndex];
 
-		{
-			ANV_PROFILE_ZONE(GPUFenceWait);
-			vkWaitForFences(vkCtx->GetDevice(), 1, &fr.sync.inFlightFence, VK_TRUE, UINT64_MAX);
-		}
+        {
+            ANV_PROFILE_ZONE(GPUFenceWait);
+            const auto result = vkWaitForFences(vkCtx->GetDevice(), 1, &fr.sync.inFlightFence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS)
+                ANV_LOG_FATAL("Failed to wait for frame fence: %d", int(result));
+        }
+        // Fence completion proves previous graphics use of this slot is over.
+        fr.retainedTasks.clear();
+        m_FrameVertexOffsets[m_FrameIndex] = 0;
 
-		m_FrameVertexOffsets[m_FrameIndex] = 0;
+        uint32_t imageIndex = 0;
+        VkResult acquireResult;
+        {
+            ANV_PROFILE_ZONE(SwapchainAcquire);
+            acquireResult = m_SwapchainTarget->AcquireNextImage(fr.sync.imageAvailable, imageIndex);
+        }
+        if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            // Nothing was acquired and the fence remains signaled.
+            m_SwapRecreateFlag = true;
+            recreate_swap();
+            return;
+        }
+        if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR)
+            ANV_LOG_FATAL("Failed to acquire swapchain image: %d", int(acquireResult));
+        // Suboptimal still owns an image and has signaled imageAvailable.
+        // Submit and present first; never discard that signaled semaphore.
+        m_SwapRecreateFlag = acquireResult == VK_SUBOPTIMAL_KHR;
+        ANV_ASSERT(imageIndex < m_RenderFinishedByImage.size(), "Invalid swapchain image index");
+        const VkSemaphore renderFinished = m_RenderFinishedByImage[imageIndex];
 
-		BufferCreateInfo vbInfo{};
-		vbInfo.Usage = BufferUsage::Vertex;
-		vbInfo.Size =
-			MaxBatchQuads * 4 * sizeof(BatchVertex);
-		vbInfo.Dynamic = true;
-
-		uint32_t imageIndex = 0;
-		{
-			ANV_PROFILE_ZONE(SwapchainAcquire);
-			imageIndex = m_SwapchainTarget->AcquireNextImage(fr.sync.imageAvailable, m_SwapRecreateFlag);
-		}
-		if (m_SwapRecreateFlag)
-		{
-			ANV_LOG_INFO("SwapChain recreation due to window resize")
-			recreate_swap();
-			m_SwapRecreateFlag = false;
-			return;
-		}
-
-		m_FrameVertexOffsets[m_FrameIndex] = 0;
-
-		vkResetFences(vkCtx->GetDevice(), 1, &fr.sync.inFlightFence);
+        const auto resetResult = vkResetFences(vkCtx->GetDevice(), 1, &fr.sync.inFlightFence);
+        if (resetResult != VK_SUCCESS)
+            ANV_LOG_FATAL("Failed to reset frame fence: %d", int(resetResult));
 
 		SwapExtent ext = vkCtx->GetSwapchain()->GetExtent();
 		RenderFrameContext frame{imageIndex, ext.width, ext.height};
@@ -92,12 +105,12 @@ namespace anv
 		m_RenderCmdChain->SetActiveFrameSyncIndex(m_FrameIndex);
 
 		uint32_t frameIdx = m_FrameIndex;
-		m_RenderCmdChain->SetSubmitFn([this, frameIdx](Ref<CommandBuffer> cmd)
+		m_RenderCmdChain->SetSubmitFn([this, frameIdx, renderFinished](Ref<CommandBuffer> cmd)
 									  {
 			auto& fr2 = m_Frames[frameIdx];
 			auto vkCmd = cmd.As<VulkanCommandBuffer>();
 			ANV_ASSERT(vkCmd, "Submit: CommandBuffer cast failed!");
-			vkCmd->Submit(fr2.sync.imageAvailable, fr2.sync.renderFinished, fr2.sync.inFlightFence); });
+			vkCmd->Submit(fr2.sync.imageAvailable, renderFinished, fr2.sync.inFlightFence); });
 
 		if (!m_MainSceneSubmitted)
 		{
@@ -117,7 +130,8 @@ namespace anv
 			}
 			{
 				ANV_PROFILE_ZONE(RenderWorkerWait);
-				m_RenderCmdChain->WaitForProcessComplete();
+                m_RenderCmdChain->WaitForProcessComplete();
+                fr.retainedTasks = m_RenderCmdChain->TakeSubmittedTasks();
 			}
 			// Read published worker timings only after the completion signal.
 			const auto worker = m_RenderCmdChain->GetWorkerTimings();
@@ -139,13 +153,12 @@ namespace anv
 
 		{
 			ANV_PROFILE_ZONE(Present);
-			m_SwapchainTarget->Present(vkCtx->GetPresentQueue(), fr.sync.renderFinished, m_SwapRecreateFlag);
+			m_SwapchainTarget->Present(vkCtx->GetPresentQueue(), renderFinished, m_SwapRecreateFlag);
 		}
 		if (m_SwapRecreateFlag)
 		{
-			recreate_swap();
-			m_SwapRecreateFlag = false;
-			return;
+            recreate_swap();
+            return;
 		}
 
 		m_FrameIndex = (m_FrameIndex + 1) % (uint32_t)m_Frames.size();
@@ -154,13 +167,16 @@ namespace anv
 	void VulkanRenderAPI::OnShutdown()
 	{
 		auto vkctx = m_Context->GetAs<VulkanContext>();
-		vkctx->IdleDevice();
-
-		if (m_RenderCmdChain)
-		{
-			m_RenderCmdChain->Flush();
-			m_RenderCmdChain->Stop();
-		}
+        // Stop new submissions, wait for the worker, then wait for GPU use.
+        if (m_RenderCmdChain)
+        {
+            m_RenderCmdChain->Flush();
+            m_RenderCmdChain->Stop();
+        }
+        vkctx->IdleDevice();
+        for (auto& frame : m_Frames)
+            frame.retainedTasks.clear();
+        destroy_present_semaphores();
 
 		m_PipelineLibrary.Clear();
 		m_WhiteTexture = nullptr;
@@ -552,7 +568,6 @@ namespace anv
 		for (uint32_t i = 0; i < m_CreateInfo.swapchainImageCount; i++)
 		{
 			ANV_VK_CHECK_RESULT(vkCreateSemaphore(device, &semInfo, nullptr, &m_Frames[i].sync.imageAvailable), "Failed to create imageAvailable semaphore!");
-			ANV_VK_CHECK_RESULT(vkCreateSemaphore(device, &semInfo, nullptr, &m_Frames[i].sync.renderFinished), "Failed to create renderFinished semaphore!");
 			ANV_VK_CHECK_RESULT(vkCreateFence(device, &fenceInfo, nullptr, &m_Frames[i].sync.inFlightFence), "Failed to create inFlight fence!");
 			m_Frames[i].cmd = Ref<VulkanCommandBuffer>::Create(m_Context);
 
@@ -581,12 +596,9 @@ namespace anv
 		{
 			if (fr.sync.imageAvailable)
 				vkDestroySemaphore(device, fr.sync.imageAvailable, nullptr);
-			if (fr.sync.renderFinished)
-				vkDestroySemaphore(device, fr.sync.renderFinished, nullptr);
 			if (fr.sync.inFlightFence)
 				vkDestroyFence(device, fr.sync.inFlightFence, nullptr);
 			fr.sync.imageAvailable = VK_NULL_HANDLE;
-			fr.sync.renderFinished = VK_NULL_HANDLE;
 			fr.sync.inFlightFence = VK_NULL_HANDLE;
 			fr.cmd = nullptr;
 		}
@@ -595,22 +607,59 @@ namespace anv
 		m_FrameVertexOffsets.clear();
 	}
 
-	void VulkanRenderAPI::recreate_swap()
-	{
-		m_RecreatingSwapchain.store(true);
-		m_RenderCmdChain->Flush();
-		auto vkCtx = m_Context->GetAs<VulkanContext>();
-		vkCtx->IdleDevice();
+    void VulkanRenderAPI::create_present_semaphores()
+    {
+        auto vkCtx = m_Context->GetAs<VulkanContext>();
+        auto device = vkCtx->GetDevice();
+        m_RenderFinishedByImage.resize(vkCtx->GetSwapchain()->GetImageCount(), VK_NULL_HANDLE);
+        VkSemaphoreCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for (auto& semaphore : m_RenderFinishedByImage)
+            ANV_VK_CHECK_RESULT(vkCreateSemaphore(device, &info, nullptr, &semaphore),
+                                "Failed to create per-image render-finished semaphore");
+    }
 
-		m_SwapchainTarget->ReleaseFramebuffers();
-		m_Context->GetSwapchain()->ResetSwap();
+    void VulkanRenderAPI::destroy_present_semaphores()
+    {
+        auto device = m_Context->GetAs<VulkanContext>()->GetDevice();
+        for (auto semaphore : m_RenderFinishedByImage)
+            if (semaphore != VK_NULL_HANDLE)
+                vkDestroySemaphore(device, semaphore, nullptr);
+        m_RenderFinishedByImage.clear();
+    }
 
-		auto extent = vkCtx->GetSwapchain()->GetExtent();
-		m_SwapchainTarget->Resize(extent.width, extent.height);
-		m_PipelineLibrary.Clear();
+    void VulkanRenderAPI::recreate_swap()
+    {
+        m_RecreatingSwapchain.store(true);
+        m_RenderCmdChain->Flush();
+        // Discarded render tasks must not leave a stale main-scene flag.
+        m_MainSceneSubmitted = false;
+        const auto framebuffer = m_CreateInfo.pTarget->GetFramebufferExtent();
+        if (framebuffer.width <= 0 || framebuffer.height <= 0)
+        {
+            // Defer until restored. The next frame must not acquire or submit.
+            m_SwapRecreateFlag = true;
+            m_RecreatingSwapchain.store(false);
+            return;
+        }
 
-		m_RecreatingSwapchain.store(false);
-	}
+        auto vkCtx = m_Context->GetAs<VulkanContext>();
+        vkCtx->IdleDevice();
+        for (auto& frame : m_Frames)
+            frame.retainedTasks.clear();
+        destroy_present_semaphores();
+
+        m_SwapchainTarget->ReleaseFramebuffers();
+        m_Context->GetSwapchain()->ResetSwap();
+
+        auto extent = vkCtx->GetSwapchain()->GetExtent();
+        m_SwapchainTarget->Resize(extent.width, extent.height);
+        m_PipelineLibrary.Clear();
+        create_present_semaphores();
+
+        m_SwapRecreateFlag = false;
+        m_RecreatingSwapchain.store(false);
+    }
 
 	void VulkanRenderAPI::create_quad_buffers()
 	{

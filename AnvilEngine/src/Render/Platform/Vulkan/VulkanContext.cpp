@@ -412,7 +412,9 @@ namespace anv {
 	
 	void VulkanContext::IdleDevice()
 	{
-		vkDeviceWaitIdle(m_Device);
+        const VkResult result = vkDeviceWaitIdle(m_Device);
+        if (result != VK_SUCCESS)
+            ANV_LOG_FATAL("Failed to wait for Vulkan device idle: %d", int(result));
 	}
 	void VulkanContext::WaitIdle()
 	{

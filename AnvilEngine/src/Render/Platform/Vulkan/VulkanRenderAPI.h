@@ -53,6 +53,8 @@ namespace anv
 		void build_2D_pipelines();
 		void create_frames();
 		void destroy_frames();
+        void create_present_semaphores();
+        void destroy_present_semaphores();
 		void recreate_swap();
 
 		void create_quad_buffers();
@@ -93,6 +95,8 @@ namespace anv
 
 		// sync //
 		std::vector<VulkanFrameResources> m_Frames;
+        // Present waits are tied to swapchain images, not CPU frame slots.
+        std::vector<VkSemaphore> m_RenderFinishedByImage;
 		uint32_t m_FrameIndex = 0;
 
 		// Window Resize //

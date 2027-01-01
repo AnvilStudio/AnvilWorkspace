@@ -18,7 +18,7 @@ namespace anv
             create_framebuffers();
         }
 
-        uint32_t AcquireNextImage(VkSemaphore imageAvailable, bool& recreate);
+        VkResult AcquireNextImage(VkSemaphore imageAvailable, uint32_t& imageIndex);
         void Present(VkQueue presentQueue, VkSemaphore renderFinished, bool& recreate);
         void ReleaseFramebuffers();
 
