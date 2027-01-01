@@ -1,5 +1,4 @@
 #include "PhysicsWorld2D.h"
-#include "CollisionListener.h"
 #include <utility>
 
 namespace anv
@@ -36,7 +35,6 @@ namespace anv
             return;
 
         b2World_Step(m_World, timeStep, subStepCount);
-        CollisionListener::PollCollision(m_World);
     }
 
     // std::vector<PhysicsCollisionEvent2D> PhysicsWorld2D::ConsumeCollisionEvents()

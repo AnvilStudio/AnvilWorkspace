@@ -1,5 +1,5 @@
 #include "../Util/UMacros.h"
-#include <Core/App.h>
+#include <Scene/Scene.h>
 #include <Scene/Component.h>
 #include "CollisionListener.h"
 #include "../vendor/entt/single_include/entt/entt.hpp"
@@ -7,28 +7,15 @@
 
 namespace anv
 {
-    b2ContactEvents CollisionListener::m_WorldContactEvents {};
-    b2SensorEvents CollisionListener::m_WorldSensorEvents = {};
-    Ref<Scene> CollisionListener::m_CurrentScene = nullptr;
-
-
-    // call b2World_GetContactEvents() to get the events
-    void CollisionListener::PollCollision(b2WorldId _world)
+    void CollisionListener::PollCollision(b2WorldId world, Scene& scene)
     {
-        m_WorldContactEvents = b2World_GetContactEvents(_world);
-        m_WorldSensorEvents = b2World_GetSensorEvents(_world);
-
-
-        // ensure current scene is valid before dispatching
-        m_CurrentScene = App::GetInstance()->GetSceneManager()->GetActive();
-
-        if (!m_CurrentScene)
-            return;
-
-        BeginCollision();
-        EndCollision();
-        BeginSensor();
-        EndSensor();
+        CollisionListener listener(scene);
+        listener.m_WorldContactEvents = b2World_GetContactEvents(world);
+        listener.m_WorldSensorEvents = b2World_GetSensorEvents(world);
+        listener.BeginCollision();
+        listener.EndCollision();
+        listener.BeginSensor();
+        listener.EndSensor();
     }
 
     void CollisionListener::BeginCollision()
@@ -104,8 +91,6 @@ namespace anv
     {
         // resolve body A and body B to engine entities, then invoke OnCollision functions
         
-        if (!m_CurrentScene)
-            return false;
 
         // retrieve the bodies that own the shapes
         b2BodyId bodyA = b2Shape_GetBody(_event2D.shapeA);
@@ -124,14 +109,14 @@ namespace anv
         entt::entity entityB = static_cast<entt::entity>(
             reinterpret_cast<uintptr_t>(userB));
 
-        if (m_CurrentScene->HasComponent<Component::Script>(entityA))
+        if (m_Scene.HasComponent<Component::Script>(entityA))
         {
-            PythonScriptEngine::InvokeOnCollision(*m_CurrentScene, entityA, entityB, _event2D.kind, _event2D.phase);
+            PythonScriptEngine::InvokeOnCollision(m_Scene, entityA, entityB, _event2D.kind, _event2D.phase);
         }
 
-        if (m_CurrentScene->HasComponent<Component::Script>(entityB))
+        if (m_Scene.HasComponent<Component::Script>(entityB))
         {
-            PythonScriptEngine::InvokeOnCollision(*m_CurrentScene, entityB, entityA, _event2D.kind, _event2D.phase);
+            PythonScriptEngine::InvokeOnCollision(m_Scene, entityB, entityA, _event2D.kind, _event2D.phase);
         }
 
         return true;

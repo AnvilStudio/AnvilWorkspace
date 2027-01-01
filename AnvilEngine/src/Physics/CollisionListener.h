@@ -1,32 +1,30 @@
 #pragma once
 #include "CollisionEvents2D.h"
-#include <Scene/Scene.h>
 #include <box2d/box2d.h>
 
 namespace anv
 {
+    class Scene;
+
     class CollisionListener
     {
-        public:
-            // only call after physics step 
-            static void PollCollision(b2WorldId _world);
+    public:
+        // Dispatch only after stepping this scene's physics world.
+        static void PollCollision(b2WorldId world, Scene& scene);
 
-        private:
+    private:
+        explicit CollisionListener(Scene& scene) : m_Scene(scene) {}
 
-            // Build specific engine level collision events and dispatch them.
-            static void BeginCollision();
-            static void EndCollision();
-            static void BeginSensor();
-            static void EndSensor();
+        void BeginCollision();
+        void EndCollision();
+        void BeginSensor();
+        void EndSensor();
+        bool dispatch_event(PhysicsCollisionEvent2D& event);
 
-            //static void resolve_entity_from_shape(b2ShapeId _shape);
-
-            // return false if dispatch failed
-            static bool dispatch_event(PhysicsCollisionEvent2D& _event2D);
-
-        private:
-            static b2ContactEvents m_WorldContactEvents;
-            static b2SensorEvents m_WorldSensorEvents;
-            static Ref<Scene> m_CurrentScene;
+        // A listener exists only for the current poll. Neither the scene nor
+        // Box2D's per-step event arrays are retained across frames/reloads.
+        Scene& m_Scene;
+        b2ContactEvents m_WorldContactEvents{};
+        b2SensorEvents m_WorldSensorEvents{};
     };
 }

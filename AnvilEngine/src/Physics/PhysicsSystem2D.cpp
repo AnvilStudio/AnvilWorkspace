@@ -176,6 +176,8 @@ namespace anv
                 {
                     ANV_PROFILE_ZONE(Box2D);
                     m_World.Step(m_FixedTimeStep, m_SubStepCount);
+                    if (m_World.IsValid())
+                        CollisionListener::PollCollision(m_World.GetNativeWorld(), scene);
                 }
                 {
                     ANV_PROFILE_ZONE(PhysicsCapture);
