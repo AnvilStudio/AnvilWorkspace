@@ -34,8 +34,26 @@ namespace anv
             {
                 auto camera = m_Active->GetActiveCamera();
                 if (camera) {
-                    const auto extent = App::GetInstance()->GetMainWindow()->GetExtent();
-                    m_Active->GetUI().Render(float(extent.width), float(extent.height));
+                    const auto window = App::GetInstance()->GetMainWindow();
+                    const auto framebuffer = window->GetFramebufferExtent();
+                    if (framebuffer.width <= 0 || framebuffer.height <= 0)
+                        return;
+
+                    // Match Forge: UI units are render-target pixels, not
+                    // logical GLFW window points (which differ on Retina).
+                    // Vulkan's current swapchain may differ during resize.
+                    auto width = static_cast<uint32_t>(framebuffer.width);
+                    auto height = static_cast<uint32_t>(framebuffer.height);
+                    if (auto swapchain = window->GetContext()->GetSwapchain()) {
+                        const auto extent = swapchain->GetExtent();
+                        width = extent.width;
+                        height = extent.height;
+                    }
+                    if (!width || !height)
+                        return;
+
+                    camera->SetAspectRatio(float(width) / float(height));
+                    m_Active->GetUI().Render(float(width), float(height));
                     Renderer2D::DrawMainScene(camera);
                 }
             }

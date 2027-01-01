@@ -55,6 +55,13 @@ namespace anv {
 		return e;
 	}
 
+    Extent Window::GetFramebufferExtent()
+    {
+        Extent extent{};
+        glfwGetFramebufferSize(m_WinPtr, &extent.width, &extent.height);
+        return extent;
+    }
+
 	bool Window::GetKeyState(int _code)
 	{
 		auto state = glfwGetKey(m_WinPtr, _code);

@@ -2,6 +2,8 @@
 // NOT the real renderer or texture implementation (stand-ins below).
 #include <Render/UI/UI.h>
 #include <Render/Renderer.h>
+#include <Render/UI/UIProjection.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
 #include <Core/App.h>
 #include <fstream>
@@ -208,6 +210,29 @@ int main(int argc, char** argv)
         result = ResolvePosition(parentRect, TransformForRect(parentRect, t, resized));
         assert(result.position.x == start.position.x && result.position.y == start.position.y);
         assert(result.size.x == 116 && result.size.y == 42);
+    }
+    // A Retina target must resolve the canvas at framebuffer pixel size.
+    // Check bottom-right anchoring and projection through a rotated camera.
+    {
+        anv::UIEngine screen;
+        auto corner = screen.CreateElement(ElementType::Panel);
+        screen.GetElement(corner)->transform = {
+            Anchor::BOTTOM_RIGHT, {-20,-30}, {200,100}, {1,1}};
+        std::vector<anv::UIRectSubmission> uiRects;
+        screen.VisitDrawRects(2560, 1440, [&](const auto& rect) { uiRects.push_back(rect); });
+        assert(uiRects.size() == 1);
+        assert(uiRects[0].Position.x == 2340 && uiRects[0].Position.y == 1310);
+        const auto vp = glm::ortho(-16.f, 16.f, -9.f, 9.f, -1.f, 1.f)
+            * glm::rotate(glm::mat4(1.f), glm::radians(31.f), glm::vec3(0,0,1))
+            * glm::translate(glm::mat4(1.f), glm::vec3(-3,2,0));
+        std::vector<anv::QuadSubmission> quads;
+        anv::AppendUIQuads(quads, uiRects, vp, 2560, 1440);
+        assert(quads.size() == 1);
+        const auto& quad = quads[0];
+        auto clip = vp * glm::vec4(quad.Position, 0, 1);
+        auto px = (clip.x / clip.w + 1.f) * 1280.f;
+        auto py = (1.f - clip.y / clip.w) * 720.f;
+        assert(std::abs(px - 2440.f) < 0.01f && std::abs(py - 1360.f) < 0.01f);
     }
     // Legacy scene: no UI section. Existing content must be cleared.
     { std::ofstream file(path); file << "[Scene]\nName = 'Legacy'\n"; }

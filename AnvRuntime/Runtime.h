@@ -37,7 +37,13 @@ public:
 
         scene->SetScriptExecutionEnabled(true);
         scene->StartPhysics();
-        ANV_LOG_INFO("Runtime started scene '%s'.", scene->GetName().c_str());
+        size_t uiCount = 0;
+        const auto& ui = scene->GetUI();
+        for (const auto& slot : ui.GetContext().pool.slots)
+            if (slot.alive) ++uiCount;
+        if (uiCount) --uiCount; // exclude the implicit canvas root
+        ANV_LOG_INFO("Runtime started scene '%s' (%s): %zu UI elements.",
+                     scene->GetName().c_str(), scene->GetPath().c_str(), uiCount);
     }
 
     void OnUpdate() override

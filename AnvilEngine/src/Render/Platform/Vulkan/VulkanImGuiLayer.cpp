@@ -61,7 +61,7 @@ namespace anv
             return false;
 
         ImGui_ImplVulkan_InitInfo init{};
-        init.ApiVersion = VK_API_VERSION_1_3;
+        init.ApiVersion = VulkanContext::RequiredApiVersion;
         init.Instance = vkContext->GetInstance();
         init.PhysicalDevice = vkContext->GetPhysicalDevice();
         init.Device = vkContext->GetDevice();

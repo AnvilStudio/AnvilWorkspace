@@ -1,7 +1,7 @@
 #include "VulkanContext.h"
 #include "Core/Window.h"
 #include "Core/App.h"
-#include "VulkanSwapchain.h"
+#include "VulkanSwapChain.h"
 
 #include <set>
 
@@ -70,7 +70,16 @@ namespace anv {
 		ANV_PROFILE_SCOPE();
 		VkApplicationInfo appInfo = {};
 		appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-		appInfo.apiVersion = VK_API_VERSION_1_0;
+        // The direct-to-swapchain renderer uses a negative viewport height.
+        // Require Vulkan 1.1 (maintenance1 is core) rather than advertising 1.0.
+        uint32_t loaderVersion = VK_API_VERSION_1_0;
+        auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+            vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
+        if (enumerateVersion)
+            ANV_VK_CHECK_RESULT(enumerateVersion(&loaderVersion), "Failed to query Vulkan loader version")
+        if (loaderVersion < RequiredApiVersion)
+            ANV_LOG_FATAL("Anvil requires Vulkan 1.1 or newer.");
+        appInfo.apiVersion = RequiredApiVersion;
 		appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
 		appInfo.pApplicationName = "Anvil";
@@ -190,7 +199,9 @@ namespace anv {
 		_vec<VkPhysicalDevice> devices(deviceCount);
 		vkEnumeratePhysicalDevices(m_Instance, &deviceCount, devices.data());
 
-		m_PhysicalDevice = vk_util::vku_FindSuitableDevice(devices, m_Surface, m_DeviceExtensions);
+        m_PhysicalDevice = vk_util::vku_FindSuitableDevice(devices, m_Surface, m_DeviceExtensions);
+        if (m_PhysicalDevice == VK_NULL_HANDLE)
+            ANV_LOG_FATAL("No suitable Vulkan 1.1 or newer compatible GPU found.");
 	}
 
 	void VulkanContext::vkc_logical()

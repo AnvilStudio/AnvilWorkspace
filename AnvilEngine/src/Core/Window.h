@@ -34,7 +34,8 @@ namespace anv {
 		~Window();
 
 		void OnUpdate();
-		Extent GetExtent();
+		Extent GetExtent(); // logical window coordinates
+		Extent GetFramebufferExtent(); // physical pixels
 		bool ShouldClose();
 
 		GLFWwindow* GetNativeWindow() { return m_WinPtr; }

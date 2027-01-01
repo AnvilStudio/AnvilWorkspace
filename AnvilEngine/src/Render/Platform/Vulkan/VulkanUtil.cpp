@@ -1,4 +1,5 @@
 
+#include "Render/CommandBuffer.h"
 #include "VulkanUtil.h"
 #include "VulkanContext.h"
 #include "VulkanSwapChain.h"
@@ -7,6 +8,7 @@
 #include <cstdint> // Necessary for uint32_t
 #include <limits> // Necessary for std::numeric_limits
 #include <algorithm> // Necessary for std::clamp
+#include <cstring>
 
 namespace anv::vk_util
 {
@@ -140,6 +142,8 @@ namespace anv::vk_util
             VkPhysicalDeviceProperties deviceProperties;
             VkPhysicalDeviceFeatures deviceFeatures;
             vkGetPhysicalDeviceProperties(device, &deviceProperties);
+            if (deviceProperties.apiVersion < VulkanContext::RequiredApiVersion)
+                continue;
             vkGetPhysicalDeviceFeatures(device, &deviceFeatures);
 
 

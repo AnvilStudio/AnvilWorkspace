@@ -23,6 +23,8 @@ namespace anv {
         : public Context, public std::enable_shared_from_this<VulkanContext>
     {
     public:
+        // Core negative viewport height (VK_KHR_maintenance1 promotion).
+        static constexpr uint32_t RequiredApiVersion = VK_API_VERSION_1_1;
         VulkanContext(Window* _win);
         ~VulkanContext() override;
 
