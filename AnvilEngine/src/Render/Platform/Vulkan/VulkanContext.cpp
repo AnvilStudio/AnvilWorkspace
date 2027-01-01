@@ -238,12 +238,10 @@ namespace anv {
 		createInfo.enabledExtensionCount = static_cast<uint32_t>(m_DeviceExtensions.size());
 		createInfo.ppEnabledExtensionNames = m_DeviceExtensions.data();
 
-#ifdef DEBUG
-		createInfo.enabledLayerCount = static_cast<uint32_t>(m_DebugInfo.Layers.size());
-		createInfo.ppEnabledLayerNames = m_DebugInfo.Layers.data();
-#else
-		createInfo.enabledLayerCount = 0;
-#endif
+        // Validation is enabled at the instance level only. Device layers
+        // are obsolete and enabledLayerCount must remain zero.
+        createInfo.enabledLayerCount = 0;
+        createInfo.ppEnabledLayerNames = nullptr;
 		ANV_VK_CHECK_RESULT(vkCreateDevice(m_PhysicalDevice, &createInfo, nullptr, &m_Device),
 			"Failed to create a logical device!")
 		
