@@ -37,6 +37,9 @@ bool UIEngine::DestroyElement(slate::ElementHandle handle)
     std::erase_if(m_Images, [&](const auto& entry) {
         return !slate::IsValid(entry.second.handle, m_Context);
     });
+    std::erase_if(m_Names, [&](const auto& entry) {
+        return entry.first >= m_Context.pool.slots.size() || !m_Context.pool.slots[entry.first].alive;
+    });
     return true;
 }
 
@@ -46,6 +49,58 @@ bool UIEngine::Reparent(slate::ElementHandle handle, slate::ElementHandle parent
         return false;
     return slate::Reparent(parent == slate::null_handle ? m_Root : parent,
                            handle, m_Context);
+}
+
+std::string UIEngine::GetElementName(slate::ElementHandle handle) const
+{
+    const auto* slot = GetElement(handle);
+    if (!slot) return {};
+    if (auto it = m_Names.find(handle.index); it != m_Names.end()) return it->second;
+    if (handle == m_Root) return "Canvas";
+    switch (slot->type) {
+    case slate::ElementType::Container: return "Container";
+    case slate::ElementType::Panel: return "Panel";
+    case slate::ElementType::Text: return "Text";
+    case slate::ElementType::Image: return "Image";
+    }
+    return "Element";
+}
+
+bool UIEngine::SetElementName(slate::ElementHandle handle, std::string name)
+{
+    if (handle == m_Root || !GetElement(handle)) return false;
+    if (name.empty()) m_Names.erase(handle.index);
+    else m_Names.insert_or_assign(handle.index, std::move(name));
+    return true;
+}
+
+slate::ElementHandle UIEngine::DuplicateElement(slate::ElementHandle handle)
+{
+    const auto* original = GetElement(handle);
+    if (!original || handle == m_Root) return slate::null_handle;
+    const auto parent = original->relationship.parent;
+    auto clone = [&](auto&& self, slate::ElementHandle source, slate::ElementHandle destination,
+                     bool top) -> slate::ElementHandle {
+        // Copy source data before allocating slots, which can invalidate pointers.
+        const auto old = *GetElement(source);
+        const auto name = GetElementName(source);
+        const auto image = m_Images.find(source.index);
+        auto binding = image != m_Images.end() && image->second.handle == source
+            ? image->second : ImageBinding{};
+        const auto copy = CreateElement(old.type, destination);
+        auto* slot = GetElement(copy);
+        if (!slot) return slate::null_handle;
+        slot->transform = old.transform;
+        slot->style = old.style;
+        slot->text = old.text;
+        slot->font_size = old.font_size;
+        SetElementName(copy, top ? name + " Copy" : name);
+        if (old.type == slate::ElementType::Image)
+            SetImageAsset(copy, binding.asset, binding.texture);
+        slate::TraverseChildren(source, m_Context, [&](auto child) { self(self, child, copy, false); });
+        return copy;
+    };
+    return clone(clone, handle, parent, true);
 }
 
 slate::ElementSlot* UIEngine::GetElement(slate::ElementHandle handle)
@@ -99,6 +154,7 @@ void UIEngine::Clear()
             break;
     }
     m_Images.clear();
+    m_Names.clear();
 }
 
 void UIEngine::ReleaseRenderResources()
@@ -156,7 +212,7 @@ bool UIEngine::EnsureFontAtlas()
     return m_FontAtlas && m_FontAtlas->IsGPUReady();
 }
 
-void UIEngine::DrawText(const slate::ElementSlot& slot)
+void UIEngine::DrawText(const slate::ElementSlot& slot, const DrawSink& submit)
 {
     if (slot.text.empty() || !std::isfinite(slot.font_size) ||
         slot.font_size <= 0.f || !EnsureFontAtlas())
@@ -183,7 +239,7 @@ void UIEngine::DrawText(const slate::ElementSlot& slot)
         const auto& glyph = m_Glyphs[c - 32];
         if (glyph.visible)
         {
-            Renderer2D::DrawUIRect({
+            submit({
                 {penX + glyph.x0 * scale, penY + glyph.y0 * scale},
                 {(glyph.x1 - glyph.x0) * scale, (glyph.y1 - glyph.y0) * scale},
                 {color.r, color.g, color.b, color.a},
@@ -197,13 +253,18 @@ void UIEngine::DrawText(const slate::ElementSlot& slot)
     }
 }
 
-void UIEngine::Render(float width, float height)
+bool UIEngine::ResolveLayout(float width, float height)
 {
     if (!std::isfinite(width) || !std::isfinite(height) ||
         width <= 0.f || height <= 0.f || !slate::IsValid(m_Root, m_Context))
-        return;
-
+        return false;
     slate::ResolveTree(m_Root, {{0.f, 0.f}, {width, height}}, m_Context);
+    return true;
+}
+
+void UIEngine::VisitDrawRects(float width, float height, const DrawSink& submit)
+{
+    if (!submit || !ResolveLayout(width, height)) return;
 
     const auto visit = [&](auto&& self, slate::ElementHandle handle) -> void
     {
@@ -216,7 +277,7 @@ void UIEngine::Render(float width, float height)
         const auto drawRect = [&](Ref<Texture> texture = nullptr)
         {
             if (rect.size.x > 0.f && rect.size.y > 0.f)
-                Renderer2D::DrawUIRect({
+                submit({
                     {rect.position.x, rect.position.y}, {rect.size.x, rect.size.y},
                     {color.r, color.g, color.b, color.a}, std::move(texture)
                 });
@@ -230,7 +291,7 @@ void UIEngine::Render(float width, float height)
             drawRect();
             break;
         case slate::ElementType::Text:
-            DrawText(slot);
+            DrawText(slot, submit);
             break;
         case slate::ElementType::Image:
             if (const auto it = m_Images.find(handle.index);
@@ -244,5 +305,11 @@ void UIEngine::Render(float width, float height)
         slate::TraverseChildren(handle, m_Context, [&](auto child) { self(self, child); });
     };
     visit(visit, m_Root);
+}
+void UIEngine::Render(float width, float height)
+{
+    VisitDrawRects(width, height, [](const UIRectSubmission& rect) {
+        Renderer2D::DrawUIRect(rect);
+    });
 }
 } // namespace anv

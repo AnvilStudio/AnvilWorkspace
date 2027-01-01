@@ -18,6 +18,7 @@ struct UIRecord {
     int64_t parent = -1;
     slate::ElementSlot slot{};
     uuid::AssetUUID image{};
+    std::string name;
 };
 
 void fields(Serializer& ser, UIRecord& record)
@@ -55,6 +56,7 @@ void fields(Serializer& ser, UIRecord& record)
     required("Text", slot.text);
     required("FontSize", slot.font_size);
     required("ImageAsset", record.image.uuid);
+    ser.FieldOr("Name", record.name, std::string{});
 
     if (ser.IsReading()) {
         for (float value : {t.offset.x, t.offset.y, t.size.x, t.size.y,
@@ -73,7 +75,7 @@ void UIEngine::Serialize(Serializer& ser) const
             throw std::runtime_error("UI hierarchy exceeds scene format limits");
         const auto& slot = *GetElement(handle);
         const auto id = static_cast<int64_t>(records.size());
-        records.push_back({parent, slot, GetImageAsset(handle)});
+        records.push_back({parent, slot, GetImageAsset(handle), GetElementName(handle)});
         slate::TraverseChildren(handle, m_Context, [&](auto child) { self(self, child, id, depth + 1); });
     };
     slate::TraverseChildren(m_Root, m_Context, [&](auto child) { visit(visit, child, -1, 1); });
@@ -130,6 +132,7 @@ void UIEngine::Deserialize(Serializer& ser, const ImageResolver& resolveImage)
         slot->style = record.slot.style;
         slot->text = std::move(record.slot.text);
         slot->font_size = record.slot.font_size;
+        SetElementName(handle, std::move(record.name));
         if (slot->type == ElementType::Image && !record.image.uuid.empty())
             SetImageAsset(handle, record.image, resolveImage ? resolveImage(record.image) : nullptr);
         handles.push_back(handle);

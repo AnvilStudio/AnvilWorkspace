@@ -3,134 +3,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <initializer_list>
-#include "../../AnvilEngine/vendor/imgui/misc/cpp/imgui_stdlib.h"
-#include <Asset/AssetManager.h>
 
 using namespace anv;
-
-namespace {
-// Minimal scene UI authoring for Phase 2. Full visual editing is Phase 3.
-const char* ui_type_name(slate::ElementType type)
-{
-    switch (type) {
-    case slate::ElementType::Container: return "Container";
-    case slate::ElementType::Panel: return "Panel";
-    case slate::ElementType::Text: return "Text";
-    case slate::ElementType::Image: return "Image";
-    }
-    return "Unknown";
-}
-
-void draw_scene_ui(Ref<Scene> scene, bool* open)
-{
-    if (!ImGui::Begin("Scene UI", open)) {
-        ImGui::End();
-        return;
-    }
-    if (!scene) {
-        ImGui::TextDisabled("No active scene");
-        ImGui::End();
-        return;
-    }
-
-    auto& ui = scene->GetUI();
-    ImGui::PushID(scene.Raw());
-    ImGui::BeginDisabled(EditorLayer::GetSceneState() != EditorLayer::SceneState::Edit);
-    slate::ElementHandle addParent = slate::null_handle;
-    slate::ElementHandle remove = slate::null_handle;
-    slate::ElementType addType = slate::ElementType::Container;
-    auto add_menu = [&](slate::ElementHandle parent) {
-        if (ImGui::Button("Add element"))
-            ImGui::OpenPopup("Add UI");
-        if (ImGui::BeginPopup("Add UI")) {
-            for (auto type : {slate::ElementType::Container, slate::ElementType::Panel,
-                              slate::ElementType::Text, slate::ElementType::Image}) {
-                if (ImGui::MenuItem(ui_type_name(type))) {
-                    addParent = parent;
-                    addType = type;
-                }
-            }
-            ImGui::EndPopup();
-        }
-    };
-
-    add_menu(ui.GetRoot());
-    auto visit = [&](auto&& self, slate::ElementHandle handle) -> void {
-        auto* slot = ui.GetElement(handle);
-        if (!slot) return;
-        const auto identity = std::to_string(handle.index) + ":" + std::to_string(handle.generation);
-        ImGui::PushID(identity.c_str());
-        if (ImGui::TreeNodeEx("Element", ImGuiTreeNodeFlags_DefaultOpen,
-                              "%s", ui_type_name(slot->type))) {
-            ImGui::Checkbox("Visible", &slot->style.visible);
-            int anchor = static_cast<int>(slot->transform.anchor);
-            const char* anchors[] = {"Top left", "Center left", "Bottom left", "Top center",
-                "Center", "Bottom center", "Top right", "Center right", "Bottom right"};
-            if (ImGui::Combo("Anchor", &anchor, anchors, 9))
-                slot->transform.anchor = static_cast<slate::Anchor>(anchor);
-            auto& t = slot->transform;
-            float offset[] = {t.offset.x, t.offset.y};
-            float size[] = {t.size.x, t.size.y};
-            float pivot[] = {t.pivot.x, t.pivot.y};
-            if (ImGui::DragFloat2("Offset", offset, 1.f))
-                t.offset = {offset[0], offset[1]};
-            if (ImGui::DragFloat2("Size", size, 1.f, 0.f, 100000.f))
-                t.size = {size[0], size[1]};
-            if (ImGui::DragFloat2("Pivot", pivot, 0.01f, 0.f, 1.f))
-                t.pivot = {pivot[0], pivot[1]};
-            if (slot->type != slate::ElementType::Container) {
-                auto& c = slot->style.color;
-                float color[] = {c.r, c.g, c.b, c.a};
-                if (ImGui::ColorEdit4("Color", color)) c = {color[0], color[1], color[2], color[3]};
-            }
-            if (slot->type == slate::ElementType::Text) {
-                ImGui::InputTextMultiline("Text", &slot->text);
-                ImGui::DragFloat("Font size", &slot->font_size, 1.f, 1.f, 512.f);
-            }
-            if (slot->type == slate::ElementType::Image) {
-                auto assets = App::GetInstance()->GetAssetManager();
-                auto id = ui.GetImageAsset(handle);
-                auto texture = assets ? assets->GetAs<Texture>(id) : nullptr;
-                std::string label = texture ? texture->GetName() : (id.uuid.empty() ? "None" : "Missing texture");
-                if (ImGui::BeginCombo("Texture", label.c_str())) {
-                    if (ImGui::Selectable("None", id.uuid.empty()))
-                        ui.SetImage(handle, nullptr);
-                    if (assets) {
-                        for (const auto& entry : assets->GetRegistrySnapshot()) {
-                            if (entry.type != "Texture" || !entry.hasResource) continue;
-                            ImGui::PushID(entry.uuid.uuid.c_str());
-                            if (ImGui::Selectable(entry.name.c_str(), id == entry.uuid))
-                                ui.SetImageAsset(handle, entry.uuid, assets->GetAs<Texture>(entry.uuid));
-                            ImGui::PopID();
-                        }
-                    }
-                    ImGui::EndCombo();
-                }
-            }
-
-            add_menu(handle);
-            ImGui::SameLine();
-            if (ImGui::Button("Delete subtree")) remove = handle;
-            slate::TraverseChildren(handle, ui.GetContext(), [&](auto child) { self(self, child); });
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    };
-    slate::TraverseChildren(ui.GetRoot(), ui.GetContext(), [&](auto child) { visit(visit, child); });
-    // Defer structural mutations until traversal/pointer use has finished.
-    if (remove != slate::null_handle) ui.DestroyElement(remove);
-    if (addParent != slate::null_handle) {
-        const auto handle = ui.CreateElement(addType, addParent);
-        if (auto* slot = ui.GetElement(handle)) {
-            slot->transform.anchor = slate::Anchor::TOP_LEFT;
-            if (addType == slate::ElementType::Text) slot->text = "Text";
-        }
-    }
-    ImGui::EndDisabled();
-    ImGui::PopID();
-    ImGui::End();
-}
-}
 
 EditorLayer::SceneState EditorLayer::m_SceneState = SceneState::Edit;
 EditorLayer *EditorLayer::m_This = nullptr;
@@ -266,8 +140,7 @@ void EditorLayer::OnImGuiRender()
         ANV_PROFILE_ZONE(ForgeHierarchy);
         if (m_Windows.showHierarchy)
             m_SceneHierarchy.Draw();
-        if (m_Windows.showSceneUI)
-            draw_scene_ui(scene, &m_Windows.showSceneUI);
+        m_UIEditor.Draw(scene, &m_Windows.showSceneUI, GetSceneState() == SceneState::Edit);
     }
     {
         ANV_PROFILE_ZONE(ForgeFileBrowser);

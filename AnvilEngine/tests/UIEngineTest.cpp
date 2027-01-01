@@ -5,6 +5,7 @@
 #include <imgui.h>
 #include <Core/App.h>
 #include <fstream>
+#include "../../Forge/Editor/Windows/UIEditorMath.h"
 
 #include <cassert>
 #include <cmath>
@@ -113,6 +114,8 @@ int main(int argc, char** argv)
     auto sibling = original.CreateElement(ElementType::Container);
     auto resolvedImage = original.CreateElement(ElementType::Image, sibling);
     assert(original.SetImage(resolvedImage, texture));
+    assert(original.SetElementName(parent, "HUD"));
+    assert(original.SetElementName(first, "Title"));
     original.GetElement(first)->text = "Round trip";
     original.GetElement(first)->font_size = 36.f;
     original.GetElement(first)->style.visible = false;
@@ -142,6 +145,9 @@ int main(int argc, char** argv)
     assert(roots.size() == 2 && restored.GetElement(roots[1])->type == ElementType::Container);
     auto children = rootChildren(restored, roots[0]);
     assert(children.size() == 2);
+    assert(restored.GetElementName(roots[0]) == "HUD");
+    assert(restored.GetElementName(children[0]) == "Title");
+    assert(restored.GetElementName(children[1]) == "Image");
     assert(restored.GetElement(children[0])->text == "Round trip");
     assert(restored.GetElement(children[0])->font_size == 36.f);
     assert(!restored.GetElement(children[0])->style.visible);
@@ -167,6 +173,42 @@ int main(int argc, char** argv)
     assert(!restored.GetElement(children[0]));
     roots = rootChildren(restored, restored.GetRoot());
     assert(roots.size() == 1 && rootChildren(restored, roots[0]).size() == 1);
+    // Phase 3: duplicate hierarchy and image IDs, independent edits, recycled names.
+    {
+        auto copy = original.DuplicateElement(parent);
+        assert(copy != null_handle && original.GetElementName(copy) == "HUD Copy");
+        auto copiedChildren = rootChildren(original, copy);
+        assert(copiedChildren.size() == 1 && original.GetImageAsset(copiedChildren[0]).uuid == "missing-texture-id");
+        assert(original.SetElementName(copiedChildren[0], "Copy image"));
+        assert(original.GetElementName(second) == "Image");
+        original.GetElement(copy)->transform.offset.x = 55;
+        assert(original.GetElement(parent)->transform.offset.x == -10);
+        assert(original.DestroyElement(copy));
+        auto recycled = original.CreateElement(ElementType::Image);
+        assert(original.GetElementName(recycled) == "Image");
+        assert(original.GetElementName(copy).empty());
+        assert(original.DuplicateElement(original.GetRoot()) == null_handle);
+        std::vector<anv::UIRectSubmission> preview;
+        original.VisitDrawRects(800, 600, [&](const auto& rect) { preview.push_back(rect); });
+        submissions.clear();
+        original.Render(800, 600);
+        assert(preview.size() == 1 && submissions.size() == preview.size());
+        assert(preview[0].Position == submissions[0].Position);
+        submissions.clear();
+    }
+    {
+        using namespace forge::ui_editor;
+        Rect parentRect{{40,20},{200,100}};
+        Transform t{Anchor::BOTTOM_RIGHT, {-10,-20}, {100,50}, {1,0.5f}};
+        auto start = ResolvePosition(parentRect, t);
+        auto moved = DragRect(start, {17,-9}, false, 8);
+        auto result = ResolvePosition(parentRect, TransformForRect(parentRect, t, moved));
+        assert(result.position.x == start.position.x + 16 && result.position.y == start.position.y - 8);
+        auto resized = DragRect(start, {17,-9}, true, 8);
+        result = ResolvePosition(parentRect, TransformForRect(parentRect, t, resized));
+        assert(result.position.x == start.position.x && result.position.y == start.position.y);
+        assert(result.size.x == 116 && result.size.y == 42);
+    }
     // Legacy scene: no UI section. Existing content must be cleared.
     { std::ofstream file(path); file << "[Scene]\nName = 'Legacy'\n"; }
     load();

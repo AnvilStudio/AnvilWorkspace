@@ -13,6 +13,7 @@
 #include "Windows/SpritesheetEditor.h"
 #include "Windows/SpriteAnimationEditor.h"
 #include "Windows/Viewport.h"
+#include "Windows/UIEditor.h"
 #include "MainMenu.h"
 
 struct Windows
@@ -120,6 +121,7 @@ private:
     AssetRegistryPanel m_AssetRegistryPanel;
     GameViewport m_GameViewport;
     SceneHierarchy m_SceneHierarchy;
+    UIEditor m_UIEditor;
     InspectorLayer m_InspectorLayer;
     SpritesheetEditor m_SpritesheetEditor;
     SpriteAnimationEditor m_SpriteAnimationEditor;
